@@ -162,6 +162,43 @@ func TestJSONDel(t *testing.T) {
 	}
 }
 
+func TestJSONDelArrayElement(t *testing.T) {
+	doc := []byte(`{"tags":["a","b","c"]}`)
+
+	path, _ := ParsePath(".tags[1]")
+	newDoc, removed, err := Del(doc, path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("expected 1 removed, got %d", removed)
+	}
+
+	got, err := GetString(newDoc, ParsePathMust(t, ".tags"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != `["a","c"]` {
+		t.Errorf("expected [\"a\",\"c\"], got %s", got)
+	}
+}
+
+func TestJSONDelRootArrayElement(t *testing.T) {
+	doc := []byte(`["a","b","c"]`)
+
+	path, _ := ParsePath("[0]")
+	newDoc, removed, err := Del(doc, path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("expected 1 removed, got %d", removed)
+	}
+	if string(newDoc) != `["b","c"]` {
+		t.Errorf("expected [\"b\",\"c\"], got %s", newDoc)
+	}
+}
+
 func TestJSONDelNotFound(t *testing.T) {
 	doc := []byte(`{"name":"John"}`)
 

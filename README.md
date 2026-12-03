@@ -10,7 +10,7 @@ graceful shutdown.
 |------|-------------|
 | **Protocol** | RESP (Redis Serialisation Protocol) over TCP |
 | **Commands** | 35+ Redis-compatible commands (strings, hashes, keys, JSON, server) |
-| **Data Types** | string, hash, int, JSON |
+| **Data Types** | string, hash, JSON |
 | **JSON** | `JSON.SET` / `JSON.GET` / `JSON.DEL` / `JSON.TYPE` with JSONPath |
 | **TTL** | Heap-based background expiration + lazy eviction on read |
 | **Concurrency** | Fine-grained RW mutex, connection tracking, graceful shutdown |

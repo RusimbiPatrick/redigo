@@ -12,7 +12,9 @@ Each command implements the `Command` interface:
 ```go
 type Command interface {
     Name() string
-    Arity() int          // exact count, or negative for minimum
+    // Redis arity: counts the command name itself. Exact when >= 0,
+    // minimum when negative (e.g. -3 means "at least 3 tokens").
+    Arity() int
     Execute(args []string) []byte
     Description() string
 }
@@ -99,7 +101,8 @@ EXPIRE key seconds
 
 Set a timeout on `key` in seconds. After the timeout, the key is
 automatically deleted. Returns 1 if the timeout was set, 0 if the key does
-not exist.
+not exist. A non-positive timeout deletes the key immediately (Redis
+semantics).
 
 ### TTL
 
@@ -128,7 +131,8 @@ INCR key
 ```
 
 Increment the integer value of `key` by 1. If `key` does not exist, it is
-set to 0 before incrementing.
+set to 0 before incrementing. The result is stored as a string, so `GET` and
+`TYPE` continue to report a string (Redis semantics).
 
 Returns: integer value after increment.
 
@@ -181,9 +185,9 @@ STRLEN key
 
 Return the byte length of the string value at `key`.
 
-- `-2`: key does not exist
-- `-1`: value is not a string
+- `0`: key does not exist
 - `>= 0`: byte length
+- `WRONGTYPE` error if the value is not a string
 
 ### TYPE
 
@@ -191,8 +195,9 @@ Return the byte length of the string value at `key`.
 TYPE key
 ```
 
-Return the type of the value at `key`: `string`, `hash`, `int`, `json`, or
-`none`.
+Return the type of the value at `key`: `string`, `hash`, `json`, or `none`.
+Integer values created by `INCR`/`DECR` are stored as strings, so `TYPE`
+returns `string` for them (Redis semantics).
 
 ---
 
@@ -351,7 +356,8 @@ Returns: bulk string containing the JSON-encoded value, or `$-1\r\n`.
 JSON.DEL key path
 ```
 
-Delete the value at `path` in the JSON document stored at `key`.
+Delete the value at `path` in the JSON document stored at `key`. Deleting
+the root path (`.`) removes the key entirely (RedisJSON semantics).
 
 Returns: integer 1 if deleted, 0 if path not found.
 

@@ -14,12 +14,10 @@ func Error(s string) []byte {
 	return []byte("-" + s + "\r\n")
 }
 
-// BulkString formats a RESP bulk string ($len\r\npayload\r\n).
-// An empty string is encoded as a null bulk string ($-1\r\n).
+// BulkString formats a RESP bulk string ($len\r\npayload\r\n). An empty
+// string is encoded as a zero-length bulk string ($0\r\n\r\n), not as null;
+// use NullBulkString for the null response.
 func BulkString(s string) []byte {
-	if s == "" {
-		return NullBulkString()
-	}
 	return []byte("$" + strconv.Itoa(len(s)) + "\r\n" + s + "\r\n")
 }
 

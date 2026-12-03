@@ -13,9 +13,10 @@ import (
 type Command interface {
 	// Name returns the command name (uppercase, e.g. "GET").
 	Name() string
-	// Arity returns the number of arguments the command accepts.
-	// Positive values are exact counts. Negative values mean at least
-	// abs(Arity) arguments (e.g. -2 means "at least 2").
+	// Arity returns the number of arguments the command accepts, counting
+	// the command name itself (Redis convention). Positive values are exact
+	// counts. Negative values mean at least abs(Arity) tokens (e.g. -2 means
+	// "at least 2", i.e. at least one argument after the command name).
 	Arity() int
 	// Execute runs the command and returns a RESP response.
 	Execute(args []string) []byte
@@ -75,13 +76,15 @@ func (r *Registry) Names() []string {
 	return names
 }
 
-// CheckArity validates that args matches the command's arity.
+// CheckArity validates that args matches the command's arity. The command
+// name itself counts as one token, matching Redis arity semantics.
 func CheckArity(cmd Command, args []string) bool {
 	arity := cmd.Arity()
+	tokens := len(args) + 1 // include the command name
 	if arity >= 0 {
-		return len(args) == arity
+		return tokens == arity
 	}
-	return len(args) >= -arity
+	return tokens >= -arity
 }
 
 // ArityError builds a standard Redis wrong-argument error.
@@ -103,7 +106,7 @@ type Engine interface {
 	IncrBy(key string, delta int64) (int64, error)
 	DecrBy(key string, delta int64) (int64, error)
 	Append(key, value string) (int, error)
-	StrLen(key string) int
+	StrLen(key string) (int, error)
 	Type(key string) storage.DataType
 	Keys(pattern string) []string
 	FlushDB() int
@@ -111,9 +114,9 @@ type Engine interface {
 	RandomKey() string
 	Persist(key string) bool
 	SetRaw(key, value string, dt storage.DataType) []byte
-	HSet(key string, fields map[string]string) int
-	HGet(key, field string) (string, bool)
-	HGetAll(key string) map[string]string
-	HDel(key string, fields ...string) int
-	HExists(key, field string) bool
+	HSet(key string, fields map[string]string) (int, error)
+	HGet(key, field string) (string, bool, error)
+	HGetAll(key string) (map[string]string, error)
+	HDel(key string, fields ...string) (int, error)
+	HExists(key, field string) (bool, error)
 }

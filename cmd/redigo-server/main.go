@@ -40,16 +40,8 @@ func main() {
 	}()
 
 	log.Printf("server listening on %s", port)
-	for {
-		conn, err := listen.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				break
-			}
-			log.Printf("accept error: %v", err)
-			continue
-		}
-		go srv.HandleConn(conn)
+	if err := srv.Serve(listen); err != nil && ctx.Err() == nil {
+		log.Printf("serve error: %v", err)
 	}
 
 	<-done

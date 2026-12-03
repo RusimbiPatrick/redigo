@@ -154,6 +154,43 @@ func TestIncrDecr(t *testing.T) {
 	}
 }
 
+func TestIncrThenGet(t *testing.T) {
+	e := NewEngine()
+	e.Set("n", "5")
+
+	val, err := e.Incr("n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if val != 6 {
+		t.Fatalf("expected 6, got %d", val)
+	}
+
+	// GET must still see a string, matching Redis.
+	got, dt, exists, err := e.Get("n")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !exists || got != "6" {
+		t.Fatalf("expected \"6\", got %v (%v)", got, exists)
+	}
+	if dt != STRING {
+		t.Fatalf("expected STRING, got %v", dt)
+	}
+}
+
+func TestExpireNonPositiveDeletes(t *testing.T) {
+	e := NewEngine()
+	e.Set("k", "v")
+
+	if !e.Expire("k", 0) {
+		t.Fatal("expected Expire to return true")
+	}
+	if _, _, exists, _ := e.Get("k"); exists {
+		t.Fatal("expected key to be deleted by EXPIRE 0")
+	}
+}
+
 func TestIncrByDecrBy(t *testing.T) {
 	e := NewEngine()
 
@@ -193,12 +230,19 @@ func TestAppendAndStrLen(t *testing.T) {
 		t.Fatalf("expected 11, got %d", n)
 	}
 
-	if len := e.StrLen("greeting"); len != 11 {
-		t.Fatalf("expected 11, got %d", len)
+	if n, err := e.StrLen("greeting"); err != nil || n != 11 {
+		t.Fatalf("expected 11, got %d (%v)", n, err)
 	}
 
-	if len := e.StrLen("missing"); len != -2 {
-		t.Fatalf("expected -2 for missing key, got %d", len)
+	// Redis semantics: a missing key has length 0.
+	if n, err := e.StrLen("missing"); err != nil || n != 0 {
+		t.Fatalf("expected 0 for missing key, got %d (%v)", n, err)
+	}
+
+	// Wrong type returns an error.
+	e.HSet("hash", map[string]string{"f": "v"})
+	if _, err := e.StrLen("hash"); err == nil {
+		t.Fatal("expected error for non-string value")
 	}
 }
 
@@ -214,8 +258,9 @@ func TestType(t *testing.T) {
 	if e.Type("h") != HASH {
 		t.Fatal("expected HASH")
 	}
-	if e.Type("i") != INT {
-		t.Fatal("expected INT")
+	// Redis stores integers as strings, so TYPE returns string after INCR.
+	if e.Type("i") != STRING {
+		t.Fatal("expected STRING after INCR")
 	}
 	if e.Type("missing") != 0 {
 		t.Fatal("expected none (0)")
@@ -233,7 +278,7 @@ func TestKeys(t *testing.T) {
 		t.Fatalf("expected 2 keys, got %d: %v", len(keys), keys)
 	}
 
-	allKeys := e.Keys("")
+	allKeys := e.Keys("*")
 	if len(allKeys) != 3 {
 		t.Fatalf("expected 3 keys, got %d: %v", len(allKeys), allKeys)
 	}
@@ -271,35 +316,59 @@ func TestRandomKey(t *testing.T) {
 func TestHashOps(t *testing.T) {
 	e := NewEngine()
 
-	if n := e.HSet("user", map[string]string{"name": "Alice", "age": "30"}); n != 2 {
-		t.Fatalf("expected 2 new fields, got %d", n)
+	n, err := e.HSet("user", map[string]string{"name": "Alice", "age": "30"})
+	if err != nil || n != 2 {
+		t.Fatalf("expected 2 new fields, got %d (%v)", n, err)
 	}
-	if n := e.HSet("user", map[string]string{"name": "Bob"}); n != 0 {
-		t.Fatalf("expected 0 new fields (name existed), got %d", n)
-	}
-
-	val, ok := e.HGet("user", "name")
-	if !ok || val != "Bob" {
-		t.Fatalf("expected 'Bob', got %q (%v)", val, ok)
+	n, err = e.HSet("user", map[string]string{"name": "Bob"})
+	if err != nil || n != 0 {
+		t.Fatalf("expected 0 new fields (name existed), got %d (%v)", n, err)
 	}
 
-	if _, ok := e.HGet("user", "missing"); ok {
-		t.Fatal("expected missing field to not exist")
+	val, ok, err := e.HGet("user", "name")
+	if err != nil || !ok || val != "Bob" {
+		t.Fatalf("expected 'Bob', got %q (%v, %v)", val, ok, err)
 	}
 
-	all := e.HGetAll("user")
-	if len(all) != 2 {
-		t.Fatalf("expected 2 fields, got %d", len(all))
+	if _, ok, err := e.HGet("user", "missing"); ok || err != nil {
+		t.Fatalf("expected missing field to not exist, got ok=%v err=%v", ok, err)
 	}
 
-	if n := e.HDel("user", "age"); n != 1 {
-		t.Fatalf("expected 1 deleted, got %d", n)
+	all, err := e.HGetAll("user")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected 2 fields, got %d (%v)", len(all), err)
 	}
-	if e.HExists("user", "age") {
-		t.Fatal("expected age to be deleted")
+
+	n, err = e.HDel("user", "age")
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 deleted, got %d (%v)", n, err)
 	}
-	if !e.HExists("user", "name") {
-		t.Fatal("expected name to still exist")
+	if ok, err := e.HExists("user", "age"); ok || err != nil {
+		t.Fatalf("expected age to be deleted, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := e.HExists("user", "name"); !ok || err != nil {
+		t.Fatalf("expected name to still exist, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestHashWrongType(t *testing.T) {
+	e := NewEngine()
+	e.Set("str", "value")
+
+	if _, err := e.HSet("str", map[string]string{"f": "v"}); err == nil {
+		t.Fatal("expected HSet on string key to error")
+	}
+	if _, _, err := e.HGet("str", "f"); err == nil {
+		t.Fatal("expected HGet on string key to error")
+	}
+	if _, err := e.HGetAll("str"); err == nil {
+		t.Fatal("expected HGetAll on string key to error")
+	}
+	if _, err := e.HDel("str", "f"); err == nil {
+		t.Fatal("expected HDel on string key to error")
+	}
+	if _, err := e.HExists("str", "f"); err == nil {
+		t.Fatal("expected HExists on string key to error")
 	}
 }
 
