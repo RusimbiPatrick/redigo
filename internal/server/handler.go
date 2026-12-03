@@ -5,26 +5,31 @@ import (
 	"io"
 	"log"
 	"net"
-	"strconv"
-	"strings"
 	"sync"
-	"time"
 
+	"github.com/RusimbiPatrick/redigo/internal/command"
 	"github.com/RusimbiPatrick/redigo/internal/protocol"
 	"github.com/RusimbiPatrick/redigo/internal/storage"
 )
 
+// Server is a TCP server that speaks the RESP protocol.
 type Server struct {
 	store *storage.Engine
+	reg   *command.Registry
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
 	wg    sync.WaitGroup
 }
 
+// NewServer creates a new server with all built-in commands registered.
 func NewServer() *Server {
-	return &Server{
-		store: storage.NewEngine(),
+	eng := storage.NewEngine()
+	s := &Server{
+		store: eng,
+		reg:   command.NewRegistry(),
 	}
+	command.Builtin(s.reg, eng)
+	return s
 }
 
 // HandleConn serves a single connection. It uses a buffered reader so that
@@ -42,7 +47,7 @@ func (s *Server) HandleConn(conn net.Conn) {
 				return
 			}
 			log.Printf("parse error from %s: %v", conn.RemoteAddr(), err)
-			if _, werr := conn.Write([]byte("-ERR " + err.Error() + "\r\n")); werr != nil {
+			if _, werr := conn.Write(protocol.Error(err.Error())); werr != nil {
 				return
 			}
 			continue
@@ -90,28 +95,17 @@ func (s *Server) Close() {
 }
 
 func (s *Server) handleCommand(cmd string, args []string) []byte {
-	switch cmd {
-	case "PING":
-		return []byte("+PONG\r\n")
-	case "SET":
-		if len(args) < 2 {
-			return []byte("-ERR wrong number of arguments for 'set' command\r\n")
-		}
-		key, value := args[0], args[1]
-		if len(args) >= 4 && strings.ToUpper(args[2]) == "EX" {
-			secs, err := strconv.Atoi(args[3])
-			if err != nil || secs <= 0 {
-				return []byte("-ERR invalid expire time\r\n")
-			}
-			return s.store.SetEx(key, value, time.Duration(secs)*time.Second)
-		}
-		return s.store.Set(key, value)
-	case "GET":
-		if len(args) < 1 {
-			return []byte("-ERR wrong number of arguments for 'get' command\r\n")
-		}
-		return s.store.Get(args[0])
-	default:
-		return []byte("-ERR unknown command\r\n")
+	c := s.reg.Get(cmd)
+	if c == nil {
+		return protocol.Error("ERR unknown command '" + cmd + "'")
 	}
+	if !command.CheckArity(c, args) {
+		return command.ArityError(c)
+	}
+	return c.Execute(args)
+}
+
+// Commands returns the command registry (useful for introspection and docs).
+func (s *Server) Commands() *command.Registry {
+	return s.reg
 }

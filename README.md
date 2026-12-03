@@ -1,129 +1,130 @@
-
 # RediGo - Redis Clone in Go
 
-A Redis-compatible in-memory datastore implementation in Go, supporting core data structures and the RESP protocol.
+A Redis-compatible in-memory datastore implementation in Go, supporting core
+data structures, the RESP protocol, TTL expiration, JSON path access, and
+graceful shutdown.
 
 ## Features
 
-- **Data Types**: Strings, Hashes (partial)
-- **Commands**: 15+ Redis-compatible commands
-- **Persistence**: TBD (Planned)
-- **Concurrency**: Thread-safe with RW locks
-- **Protocol**: RESP (Redis Serialisation Protocol)
-- **TTL**: Time-based expiration with heap
+| Area | Description |
+|------|-------------|
+| **Protocol** | RESP (Redis Serialisation Protocol) over TCP |
+| **Commands** | 35+ Redis-compatible commands (strings, hashes, keys, JSON, server) |
+| **Data Types** | string, hash, int, JSON |
+| **JSON** | `JSON.SET` / `JSON.GET` / `JSON.DEL` / `JSON.TYPE` with JSONPath |
+| **TTL** | Heap-based background expiration + lazy eviction on read |
+| **Concurrency** | Fine-grained RW mutex, connection tracking, graceful shutdown |
+| **Extensibility** | Command registry pattern — add commands without touching the server loop |
 
 ## Quick Start
 
-# Build and run
-make && ./redigo
+```bash
+# Build
+make build
 
-# Connect with telnet
+# Run (defaults to :6389, or set REDIGO_PORT)
+./redigo
+
+# Connect with redis-cli
+redis-cli -p 6389 PING
+# PONG
+
+# Or telnet
 telnet localhost 6389
+```
+
 ## Supported Commands
 
-| Command   | Example                      | Description                  |
-|-----------|------------------------------|------------------------------|
-| SET       | SET key value                | Store string value           |
-| GET       | GET key                      | Retrieve string value        |
-| HSET      | HSET key field1 value1 ...   | Set hash fields              |
-| HGET      | HGET key field               | Get hash field value         |
-| HGETALL   | HGETALL key                  | Get all hash fields+values   |
-| HDEL      | HDEL key field1 field2 ...   | Delete hash fields           |
-| HEXISTS   | HEXISTS key field            | Check field existence        |
-| EXPIRE    | EXPIRE key seconds           | Set key expiration           |
-| TTL       | TTL key                      | Get time to live             |
-| PING      | PING                         | Server liveness check        |
+| Command       | Example                          | Description                          |
+|---------------|----------------------------------|--------------------------------------|
+| PING          | PING [msg]                       | Server liveness check                |
+| ECHO          | ECHO msg                         | Echo a message                       |
+| SET           | SET key value [EX seconds]       | Store string value with optional TTL |
+| GET           | GET key                          | Retrieve string value                |
+| DEL           | DEL key [key ...]                | Delete one or more keys              |
+| UNLINK        | UNLINK key [key ...]             | Alias for DEL                        |
+| EXISTS        | EXISTS key [key ...]             | Count existing keys                  |
+| EXPIRE        | EXPIRE key seconds               | Set key TTL in seconds               |
+| TTL           | TTL key                          | Get remaining TTL in seconds         |
+| PERSIST       | PERSIST key                      | Remove key TTL                       |
+| INCR          | INCR key                         | Increment integer by 1               |
+| DECR          | DECR key                         | Decrement integer by 1               |
+| INCRBY        | INCRBY key n                     | Increment integer by n               |
+| DECRBY        | DECRBY key n                     | Decrement integer by n               |
+| APPEND        | APPEND key value                 | Append to string value               |
+| STRLEN        | STRLEN key                       | String byte length                   |
+| TYPE          | TYPE key                         | Get value type                       |
+| KEYS          | KEYS pattern                     | List keys matching glob pattern      |
+| FLUSHDB       | FLUSHDB                          | Remove all keys                      |
+| FLUSHALL      | FLUSHALL                         | Alias for FLUSHDB                    |
+| DBSIZE        | DBSIZE                           | Count keys in store                  |
+| RANDOMKEY     | RANDOMKEY                        | Return a random key                  |
+| HSET          | HSET key f v [f v ...]           | Set hash fields                      |
+| HGET          | HGET key field                   | Get hash field value                 |
+| HGETALL       | HGETALL key                      | Get all hash fields+values           |
+| HDEL          | HDEL key field [field ...]       | Delete hash fields                   |
+| HEXISTS       | HEXISTS key field                | Check hash field existence           |
+| JSON.SET      | JSON.SET key path value          | Set JSON at path                     |
+| JSON.GET      | JSON.GET key path                | Get JSON at path                     |
+| JSON.DEL      | JSON.DEL key path                | Delete JSON at path                  |
+| JSON.TYPE     | JSON.TYPE key path               | Get JSON type at path                |
+| INFO          | INFO [section]                   | Server information                   |
 
+Full command documentation: [`docs/commands.md`](docs/commands.md)
 
-## Command Reference
-
-### Hash Commands
-
-#### HSET
+## Architecture
 
 ```
-HSET key field1 value1 [field2 value2 ...]
+cmd/redigo-server/   # Entry point: signal handling, graceful shutdown
+internal/
+  server/            # TCP server, connection tracking, RESP loop
+  command/           # Command registry + built-in commands
+  protocol/          # RESP parsing and response formatting
+  storage/           # In-memory engine, TTL heap, data types
+  json/              # JSONPath parsing and manipulation
+  persistence/       # RDB/AOF stubs (planned)
+  pubsub/            # Pub/Sub stubs (planned)
+  replication/       # Replication stubs (planned)
+config/              # Configuration loading
 ```
 
-Stores multiple hash fields.
+### Design decisions
 
-**Example:**
+- **Command registry**: Commands implement the `Command` interface and are
+  registered at startup. The server loop never changes when adding commands.
+- **Streaming RESP parser**: Each connection gets a `bufio.Reader`, so commands
+  split across TCP reads are reassembled correctly.
+- **Connection tracking**: The server tracks all active connections in a
+  `sync.WaitGroup` so `SIGINT`/`SIGTERM` triggers graceful shutdown.
+- **TTL heap**: A min-heap of expiry times drives a background eviction
+  goroutine (1s interval). Stale heap entries are guarded against key
+  overwrites.
+- **No external dependencies**: Only the Go standard library is used.
+
+## Building
 
 ```bash
-127.0.0.1:6389> HSET user:1000 name "John" age 30
-(integer) 2
+make build          # build redigo binary
+make run            # build and run
+make test           # run all tests
+make clean          # remove build artifacts
+make release        # cross-platform builds (linux, darwin)
 ```
 
-#### HGETALL
+## Configuration
 
-```redis
-HGETALL key
-```
+| Env var     | Default   | Description        |
+|-------------|-----------|--------------------|
+| REDIGO_PORT | :6389     | TCP listen address |
 
-Returns all fields and values in a hash.
+## Contributing
 
-**Response:**
+1. Fork the repo
+2. Create a feature branch
+3. Add tests for new functionality
+4. Ensure `gofmt -l .`, `go vet ./...`, and `go test ./...` pass
+5. Open a pull request
 
-```redis
-1) "name"
-2) "John"
-3) "age"
-4) "30"
-```
+## License
 
-#### HEXISTS
-
-```redis
-HEXISTS key field
-```
-
-Returns if field exists in hash.
-
-**Return:**
-
-- `1` if exists
-- `0` if not exists
-
----
-
-## Troubleshooting Guide
-
-### Common Issues
-
-#### Connection Refused
-
-1. Check if the server is running:
-
-```bash
-ps aux | grep redigo
-```
-
-2. Verify listening port:
-
-```bash
-lsof -i :6389
-```
-
-#### Command Not Found
-
-- Verify the command is implemented in:
-  `internal/server/handler.go`
-- Check command spelling (Redis commands are uppercase)
-
----
-
-## Redis CLI Telnet Update
-
-To interact with your server using `telnet`, connect with:
-
-```bash
-telnet localhost 6389
-```
-
-Once connected, you can send raw RESP commands, for example:
-
-```bash
-SET key value
-```
-
-But to interact with your server, it's generally better to use `telnet` for testing as it allows you to send RESP commands directly.
+MIT
