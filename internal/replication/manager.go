@@ -7,13 +7,13 @@ import (
 )
 
 type Replica struct {
-	conn net.Conn
-	offset int64
+	conn    net.Conn
+	offset  int64
 	lastAck time.Time
 }
 
 type ReplicationManager struct {
-	mu sync.RWMutex
+	mu       sync.RWMutex
 	replicas []*Replica
-	master bool
+	master   bool
 }

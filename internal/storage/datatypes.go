@@ -1,3 +1,7 @@
+package storage
+
+import "time"
+
 type DataType int
 
 const (
@@ -9,9 +13,7 @@ const (
 )
 
 type RedisObject struct {
-	Type DataType
-	Encoding interface{} // Could be string, []string, map[string]string etc
-	TTL time.Time
+	Type     DataType
+	Encoding any
+	TTL      time.Time
 }
-
-
