@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -403,3 +405,135 @@ func TestSetExOverwritesWithoutTTL(t *testing.T) {
 		t.Fatalf("expected key to persist after overwrite, got %v (%v)", val, exists)
 	}
 }
+
+// =========================================================================
+// Storage concurrency tests
+// =========================================================================
+
+func TestConcurrentSetGet(t *testing.T) {
+	e := NewEngine()
+	const workers = 32
+	const ops = 1000
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < ops; i++ {
+				key := fmt.Sprintf("key:%d:%d", w, i)
+				e.Set(key, fmt.Sprintf("value:%d", i))
+				val, _, exists, err := e.Get(key)
+				if err != nil {
+					errs <- fmt.Errorf("worker %d op %d: get error %v", w, i, err)
+					return
+				}
+				if !exists || val != fmt.Sprintf("value:%d", i) {
+					errs <- fmt.Errorf("worker %d op %d: expected value:%d, got %v (exists=%v)", w, i, i, val, exists)
+					return
+				}
+				e.Del(key)
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e.DBSize() != 0 {
+		t.Fatalf("expected DBSize 0 after all deletes, got %d", e.DBSize())
+	}
+}
+
+func TestConcurrentIncr(t *testing.T) {
+	e := NewEngine()
+	const workers = 32
+	const ops = 1000
+	total := workers * ops
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < ops; i++ {
+				_, err := e.Incr("counter")
+				if err != nil {
+					errs <- fmt.Errorf("incr error: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	val, _, exists, err := e.Get("counter")
+	if err != nil {
+		t.Fatalf("get error: %v", err)
+	}
+	if !exists {
+		t.Fatal("expected counter to exist")
+	}
+	if val != fmt.Sprintf("%d", total) {
+		t.Fatalf("expected counter=%d, got %s", total, val)
+	}
+}
+
+func TestConcurrentHSet(t *testing.T) {
+	e := NewEngine()
+	const workers = 16
+	const ops = 500
+
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < ops; i++ {
+				fields := map[string]string{
+					fmt.Sprintf("field:%d", w): fmt.Sprintf("value:%d", i),
+				}
+				_, err := e.HSet(fmt.Sprintf("hash:%d", w), fields)
+				if err != nil {
+					errs <- fmt.Errorf("hset error: %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Each hash should have workers fields written (last write wins per field).
+	for w := 0; w < workers; w++ {
+		hash, err := e.HGetAll(fmt.Sprintf("hash:%d", w))
+		if err != nil {
+			t.Fatalf("hgetall error: %v", err)
+		}
+		if len(hash) != 1 {
+			t.Fatalf("expected 1 field in hash:%d, got %d", w, len(hash))
+		}
+	}
+}
+
+// Need to add sync and fmt imports

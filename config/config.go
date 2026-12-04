@@ -123,11 +123,12 @@ func (c *Config) Address() string {
 }
 
 // netJoinHostPort joins host and port like net.JoinHostPort but avoids an
-// import cycle when bind is empty.
+// import cycle when bind is empty. Port may include a leading colon.
 func netJoinHostPort(host, port string) string {
 	if host == "" {
 		return port
 	}
+	port = strings.TrimPrefix(port, ":")
 	return host + ":" + port
 }
 
