@@ -1,0 +1,32 @@
+# Example configuration file for RediGo
+# Copy to redigo.toml and adjust as needed.
+# Environment variables (REDIGO_*) override these values.
+
+# Network
+port = ":6389"
+bind = ""                      # empty means all interfaces
+maxclients = 10000
+read_timeout = "0s"            # 0 means no per-command read deadline
+
+# Persistence
+dir = "./data"
+appendonly = false
+appendfsync = "everysec"       # always|everysec|no
+
+# Replication
+replicaof = ""                 # "host:port" to replicate from another node
+
+# Security
+requirepass = ""               # set a password to require AUTH
+tls = false
+tls_cert_file = ""
+tls_key_file = ""
+
+# Observability
+metrics = true
+metrics_port = ":9091"
+log_level = "info"             # debug|info|warn|error
+
+# Limits
+max_command_len = 536870912    # 512 MB
+idle_timeout = "0s"            # 0 means no idle timeout

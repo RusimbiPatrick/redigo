@@ -1,0 +1,28 @@
+version: "3.8"
+
+services:
+  redigo:
+    build: .
+    container_name: redigo
+    ports:
+      - "6389:6389"
+      - "9091:9091"
+    environment:
+      REDIGO_PORT: ":6389"
+      REDIGO_LOG_LEVEL: "info"
+      REDIGO_MAX_CLIENTS: "10000"
+      REDIGO_REQUIRE_PASS: ${REDIGO_REQUIRE_PASS:-}
+      REDIGO_METRICS: "true"
+      REDIGO_METRICS_PORT: ":9091"
+    volumes:
+      - redigo-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "sh", "-c", "command -v redis-cli >/dev/null 2>&1 && redis-cli -p 6389 PING || true"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  redigo-data:

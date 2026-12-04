@@ -20,3 +20,11 @@
 # Ignore system files
 .DS_Store
 Thumbs.db
+
+# Ignore config and data
+redigo.toml
+*.log
+/data/
+
+# Ignore Docker build context
+.dockerignore

@@ -50,6 +50,24 @@ type Engine struct {
 	mu      sync.RWMutex
 	items   map[string]Item
 	ttlHeap *TTLHeap
+
+	// Callbacks for observability (set by the server).
+	onKeyExpired func()
+	onKeyEvicted func()
+}
+
+// OnKeyExpired sets a callback invoked when a key expires via the TTL checker.
+func (e *Engine) OnKeyExpired(cb func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onKeyExpired = cb
+}
+
+// OnKeyEvicted sets a callback invoked when a key is evicted.
+func (e *Engine) OnKeyEvicted(cb func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onKeyEvicted = cb
 }
 
 // NewEngine creates an empty storage engine.
@@ -496,6 +514,9 @@ func (e *Engine) StartTTLChecker() {
 				heap.Pop(e.ttlHeap)
 				if current, ok := e.items[item.Key]; ok && current.ExpireAt.Equal(item.ExpireAt) {
 					delete(e.items, item.Key)
+					if e.onKeyExpired != nil {
+						e.onKeyExpired()
+					}
 				}
 			}
 			e.mu.Unlock()

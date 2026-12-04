@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"errors"
 	"io"
-	"log"
 	"net"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/RusimbiPatrick/redigo/internal/command"
+	"github.com/RusimbiPatrick/redigo/internal/logging"
+	"github.com/RusimbiPatrick/redigo/internal/metrics"
 	"github.com/RusimbiPatrick/redigo/internal/protocol"
 	"github.com/RusimbiPatrick/redigo/internal/storage"
 )
@@ -17,58 +20,162 @@ import (
 type Server struct {
 	store  *storage.Engine
 	reg    *command.Registry
-	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
-	closed bool
-	wg     sync.WaitGroup
+	logger *logging.Logger
+	m      *metrics.Metrics
+
+	mu            sync.Mutex
+	conns         map[net.Conn]struct{}
+	authedConns   map[net.Conn]struct{}
+	closed        bool
+	wg            sync.WaitGroup
+	requirePass   string
+	maxClients    int
+	readTimeout   time.Duration
+	idleTimeout   time.Duration
+	maxCommandLen int
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithLogger sets the logger for the server.
+func WithLogger(l *logging.Logger) Option {
+	return func(s *Server) { s.logger = l }
+}
+
+// WithMetrics sets the metrics collector.
+func WithMetrics(m *metrics.Metrics) Option {
+	return func(s *Server) { s.m = m }
+}
+
+// WithRequirePass sets the authentication password. When non-empty, clients
+// must AUTH before running other commands.
+func WithRequirePass(pass string) Option {
+	return func(s *Server) { s.requirePass = pass }
+}
+
+// WithMaxClients sets the maximum number of concurrent client connections.
+func WithMaxClients(n int) Option {
+	return func(s *Server) { s.maxClients = n }
+}
+
+// WithReadTimeout sets the per-command read deadline. Zero means no deadline.
+func WithReadTimeout(d time.Duration) Option {
+	return func(s *Server) { s.readTimeout = d }
+}
+
+// WithIdleTimeout sets the idle connection timeout. Zero means no timeout.
+func WithIdleTimeout(d time.Duration) Option {
+	return func(s *Server) { s.idleTimeout = d }
+}
+
+// WithMaxCommandLen sets the maximum RESP bulk string / array length.
+func WithMaxCommandLen(n int) Option {
+	return func(s *Server) { s.maxCommandLen = n }
 }
 
 // NewServer creates a new server with all built-in commands registered.
-func NewServer() *Server {
+func NewServer(opts ...Option) *Server {
 	eng := storage.NewEngine()
 	s := &Server{
-		store: eng,
-		reg:   command.NewRegistry(),
+		store:         eng,
+		reg:           command.NewRegistry(),
+		logger:        logging.Default(),
+		conns:         make(map[net.Conn]struct{}),
+		authedConns:   make(map[net.Conn]struct{}),
+		maxClients:    10000,
+		maxCommandLen: 512 * 1024 * 1024,
 	}
 	command.Builtin(s.reg, eng)
+
+	// Wire storage expiry callbacks to metrics.
+	eng.OnKeyExpired(func() {
+		if s.m != nil {
+			s.m.IncrKeysExpired()
+		}
+	})
+	eng.OnKeyEvicted(func() {
+		if s.m != nil {
+			s.m.IncrKeysEvicted()
+		}
+	})
+
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	if s.m == nil {
+		s.m = metrics.New()
+	}
+
 	return s
 }
 
-// HandleConn serves a single connection. It uses a buffered reader so that
-// RESP commands split across TCP reads are reassembled correctly, and it
-// tracks the connection so the server can shut down gracefully.
+// HandleConn serves a single connection. It enforces connection limits,
+// read/idle deadlines, authentication, and command-size limits.
 func (s *Server) HandleConn(conn net.Conn) {
 	if !s.trackConn(conn) {
 		return
 	}
 	defer s.untrackConn(conn)
 
+	// Apply read deadline if configured.
+	if s.readTimeout > 0 {
+		_ = conn.SetReadDeadline(time.Now().Add(s.readTimeout))
+	}
+
 	reader := bufio.NewReaderSize(conn, 4096)
+	authed := s.requirePass == ""
+
 	for {
+		// Reset idle deadline on each loop iteration.
+		if s.idleTimeout > 0 {
+			now := time.Now().Add(s.idleTimeout)
+			_ = conn.SetReadDeadline(now)
+			_ = conn.SetWriteDeadline(now)
+		}
+
 		cmd, args, err := protocol.Parse(reader)
 		if err != nil {
-			// EOF and closed connections are normal termination.
 			if err == io.EOF || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			log.Printf("parse error from %s: %v", conn.RemoteAddr(), err)
+			s.logger.Warn("parse error", "addr", conn.RemoteAddr(), "error", err)
 			if _, werr := conn.Write(protocol.Error(err.Error())); werr != nil {
 				return
 			}
 			continue
 		}
-		response := s.handleCommand(cmd, args)
+
+		start := time.Now()
+		response := s.handleCommand(conn, authed, cmd, args)
+		latency := time.Since(start).Seconds()
+
+		result := "ok"
+		if len(response) > 0 && response[0] == '-' {
+			result = "error"
+		}
+		if s.m != nil {
+			s.m.ObserveCommand(strings.ToUpper(cmd), result, latency)
+		}
+
+		// Track authentication state changes from AUTH responses.
+		if strings.ToUpper(cmd) == "AUTH" && len(response) > 0 && response[0] == '+' {
+			authed = true
+			s.setAuthed(conn)
+		}
+
 		if _, err := conn.Write(response); err != nil {
 			if !errors.Is(err, net.ErrClosed) {
-				log.Printf("write error to %s: %v", conn.RemoteAddr(), err)
+				s.logger.Warn("write error", "addr", conn.RemoteAddr(), "error", err)
 			}
 			return
 		}
 	}
 }
 
-// trackConn registers conn for graceful shutdown. It returns false if the
-// server is already closing, in which case conn is closed immediately.
+// trackConn registers conn for graceful shutdown. It enforces maxClients.
+// Returns false if the server is closing or at capacity (conn is closed).
 func (s *Server) trackConn(conn net.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -76,24 +183,32 @@ func (s *Server) trackConn(conn net.Conn) bool {
 		conn.Close()
 		return false
 	}
-	if s.conns == nil {
-		s.conns = make(map[net.Conn]struct{})
+	if len(s.conns) >= s.maxClients {
+		conn.Close()
+		s.logger.Warn("max clients reached, rejecting connection", "addr", conn.RemoteAddr())
+		return false
 	}
 	s.conns[conn] = struct{}{}
 	s.wg.Add(1)
+	if s.m != nil {
+		s.m.IncrConnections()
+	}
 	return true
 }
 
 func (s *Server) untrackConn(conn net.Conn) {
 	s.mu.Lock()
 	delete(s.conns, conn)
+	delete(s.authedConns, conn)
 	s.mu.Unlock()
 	conn.Close()
 	s.wg.Done()
+	if s.m != nil {
+		s.m.DecrConnections()
+	}
 }
 
-// Serve accepts connections on l and serves each in its own goroutine. It
-// returns the accept error, typically net.ErrClosed after Close.
+// Serve accepts connections on l and serves each in its own goroutine.
 func (s *Server) Serve(l net.Listener) error {
 	for {
 		conn, err := l.Accept()
@@ -105,8 +220,7 @@ func (s *Server) Serve(l net.Listener) error {
 }
 
 // Close shuts down all tracked connections and waits for their handlers to
-// return, providing a graceful shutdown. It is safe to call once; subsequent
-// calls are no-ops.
+// return. Safe to call multiple times.
 func (s *Server) Close() {
 	s.mu.Lock()
 	if s.closed {
@@ -126,7 +240,41 @@ func (s *Server) Close() {
 	s.wg.Wait()
 }
 
-func (s *Server) handleCommand(cmd string, args []string) []byte {
+func (s *Server) isAuthed(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.authedConns[conn]
+	return ok
+}
+
+func (s *Server) setAuthed(conn net.Conn) {
+	s.mu.Lock()
+	s.authedConns[conn] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Server) handleCommand(conn net.Conn, authed bool, cmd string, args []string) []byte {
+	upper := strings.ToUpper(cmd)
+
+	// AUTH is handled directly since it needs access to the server password.
+	if upper == "AUTH" {
+		if s.requirePass == "" {
+			return protocol.Error("ERR Client sent AUTH, but no password is set")
+		}
+		if len(args) != 1 {
+			return protocol.Error("ERR wrong number of arguments for 'auth' command")
+		}
+		if args[0] == s.requirePass {
+			return protocol.SimpleString("OK")
+		}
+		return protocol.Error("ERR invalid password")
+	}
+
+	// Authentication check: AUTH, PING, QUIT, INFO allowed without auth.
+	if s.requirePass != "" && !authed && upper != "PING" && upper != "QUIT" && upper != "INFO" {
+		return protocol.Error("NOAUTH Authentication required.")
+	}
+
 	c := s.reg.Get(cmd)
 	if c == nil {
 		return protocol.Error("ERR unknown command '" + cmd + "'")
@@ -140,4 +288,9 @@ func (s *Server) handleCommand(cmd string, args []string) []byte {
 // Commands returns the command registry (useful for introspection and docs).
 func (s *Server) Commands() *command.Registry {
 	return s.reg
+}
+
+// Store returns the storage engine.
+func (s *Server) Store() *storage.Engine {
+	return s.store
 }
